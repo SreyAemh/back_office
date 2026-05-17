@@ -1,0 +1,89 @@
+name: Deploy on Merged Back Office Backend
+
+on:
+  pull_request:
+    types: 
+      - closed
+    branches:
+      - main
+
+env: 
+  SSH_KEY_PATH: ${{ secrets.SSH_KEY_PATH }}
+  DO_SSH_KEY: ${{ secrets.DIGITALOCEAN_SSH_KEY }}
+  DO_USER: ${{ secrets.DIGITALOCEAN_USER }}
+  DO_HOST: ${{ secrets.DIGITALOCEAN_HOST }}
+  REMOTE_PROJECT_DIR: ${{ secrets.WORKING_DIRECTORY }}
+
+jobs:
+  deploy:
+    if: ${{ github.event.pull_request.merged == true }} 
+    name: Deploy
+    runs-on: ubuntu-latest
+    steps:
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup SSH key and known_hosts
+        run: |
+          mkdir -p ~/.ssh
+          touch ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          # ssh-keygen -R ${{ env.DO_HOST }} 
+          ssh-keyscan -H ${{ env.DO_HOST }} >> ~/.ssh/known_hosts
+          echo "${{ env.DO_SSH_KEY }}" > ${{ env.SSH_KEY_PATH }}
+          chmod 600 ${{ env.SSH_KEY_PATH }}
+
+      - name: Deploy to DigitalOcean Droplet
+        run: |
+            ssh -Tq -o StrictHostKeyChecking=yes -o GSSAPIAuthentication=no -o PreferredAuthentications=publickey -i ${{ env.SSH_KEY_PATH }} ${{ env.DO_USER }}@${{ env.DO_HOST }} << 'EOF'
+              set -euo pipefail
+              # set -x
+              export PATH="${{ env.REMOTE_PROJECT_DIR }}.npm-global/bin:$PATH"
+
+              PROJECT_DIR=~${{ env.REMOTE_PROJECT_DIR }}backoffice/back_office_api/
+              cd "$PROJECT_DIR"
+
+              PREVIOUS_COMMIT=$(git rev-parse --verify HEAD 2>/dev/null || true)
+
+              if [ -z "$PREVIOUS_COMMIT" ]; then
+                exit 1
+              fi
+
+              git pull --ff-only origin main
+
+              npm ci
+              npm run build
+
+              safe_pm2_operation() {
+                pm2 reload back_office_1 --update-env
+                pm2 reload back_office_2 --update-env
+                pm2 reload back_office_3 --update-env
+
+                ONLINE_COUNT=$(pm2 jlist | jq '[.[] 
+                  | select(.name | test("back_office_(1|2|3)")) 
+                  | select(.pm2_env.status=="online")] | length')
+
+                if [ "$ONLINE_COUNT" -eq 3 ]; then
+                  return 0
+                fi
+
+                git reset --hard "$PREVIOUS_COMMIT"
+
+                npm ci
+                npm run build
+
+                pm2 reload back_office_1 --update-env
+                pm2 reload back_office_2 --update-env
+                pm2 reload back_office_3 --update-env
+                
+                return 1
+              }
+              
+              pm2 status
+                
+              if ! safe_pm2_operation; then
+                exit 1
+              fi
+              
+            EOF

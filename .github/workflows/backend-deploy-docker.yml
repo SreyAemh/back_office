@@ -1,0 +1,41 @@
+name: Deploy on Merged Back Office Backend
+
+on:
+  pull_request:
+    types:
+      - closed
+    branches:
+      - main
+
+env: 
+  SSH_KEY_PATH: ${{ secrets.SSH_KEY_PATH }}
+  DO_SSH_KEY: ${{ secrets.DIGITALOCEAN_SSH_KEY }}
+  DO_USER: ${{ secrets.DIGITALOCEAN_USER }}
+  DO_HOST: ${{ secrets.DIGITALOCEAN_HOST }}
+  WORKING_DIRECTORY: ${{ secrets.WORKING_DIRECTORY }}
+
+jobs:
+  deploy:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup SSH key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ env.DO_SSH_KEY }}" > ${{ env.SSH_KEY_PATH }}
+          chmod 600 ${{ env.SSH_KEY_PATH }}
+          
+      - name: Deploy to DigitalOcean Droplet
+        run: |
+            ssh -T -v -o StrictHostKeyChecking=no -i ${{ env.SSH_KEY_PATH }} ${{ env.DO_USER }}@${{ env.DO_HOST }} << EOF
+              cd ~${{ env.WORKING_DIRECTORY }}module_monolith/backoffice/
+              git pull origin main
+              cd ~${{ env.WORKING_DIRECTORY }}module_monolith/
+              sudo docker-compose down --remove-orphans
+              sudo docker-compose --log-level ERROR up -d --build backend-1 backend-2 backend-3
+              exit
+            EOF

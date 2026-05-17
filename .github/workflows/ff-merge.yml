@@ -1,0 +1,67 @@
+name: Automated Fast-Forward Merge (Staging/Main)
+
+on:
+  pull_request:
+    types: [synchronize, reopened, labeled]
+    branches:
+      - staging
+      - main
+
+permissions:
+  contents: write          # to push merges
+  pull-requests: write     # to close PRs
+
+jobs:
+  fast_forward_merge:
+    name: Fast-forward merge from ${{ github.head_ref }} to ${{ github.event.pull_request.base.ref }}
+    runs-on: ubuntu-latest
+    if: ${{ github.event.label.name == 'auto-ff-merge' }}
+    steps:
+      - name: Select User PAT
+        id: select_pat
+        run: |
+          SENDER="${{ github.event.sender.login }}"
+          if [[ "$SENDER" == "lennon153" ]]; then
+            echo "merge_pat=${{ secrets.LENNON_GH_PAT }}" >> $GITHUB_OUTPUT
+          else
+            echo "merge_pat=${{ secrets.GH_PAT_FOR_WORKFLOW_RUN }}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Checkout base branch
+        uses: actions/checkout@v4
+        with:
+          token: ${{ steps.select_pat.outputs.merge_pat }} 
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 1
+
+      - name: Check if fast-forward is possible
+        id: ff_check
+        run: |
+          git fetch origin +refs/pull/${{ github.event.pull_request.number }}/head:pr-branch
+          
+          if git merge-base --is-ancestor HEAD pr-branch; then
+            echo "ff_possible=true" >> "$GITHUB_OUTPUT"
+            MESSAGE="✅ Fast-forward merge is possible for this PR."
+          else
+            echo "ff_possible=false" >> "$GITHUB_OUTPUT"
+            MESSAGE="⚠️ Fast-forward merge not possible. The base branch has diverged. Please rebase locally."
+          fi
+          
+          echo "pr_message=$MESSAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Comment result on PR
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: "ff-check-result"
+          message: ${{ steps.ff_check.outputs.pr_message }}
+          recreate: true
+
+      - name: Perform fast-forward merge and push
+        if: |
+          steps.ff_check.outputs.ff_possible == 'true' &&
+          github.event.pull_request.state == 'open' &&
+          github.event.pull_request.draft == false &&
+          contains(github.event.pull_request.labels.*.name, 'auto-ff-merge')
+        run: |
+          git merge --ff-only pr-branch
+          git push origin HEAD     
